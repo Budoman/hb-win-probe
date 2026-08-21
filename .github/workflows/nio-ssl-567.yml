@@ -1,0 +1,59 @@
+name: nio-ssl-pr567-windows
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Setup Swift 6.3.3
+        uses: compnerd/gha-setup-swift@main
+        with:
+          branch: swift-6.3.3-release
+          tag: 6.3.3-RELEASE
+      - name: Checkout swift-nio-ssl PR 567 head
+        uses: actions/checkout@v4
+        with:
+          repository: apple/swift-nio-ssl
+          ref: refs/pull/567/head
+          path: nssl
+      - name: Build (PR 567)
+        working-directory: nssl
+        shell: pwsh
+        continue-on-error: true
+        run: swift build 2>&1 | Tee-Object ..\build.log
+      - name: Test (PR 567)
+        working-directory: nssl
+        shell: pwsh
+        continue-on-error: true
+        run: swift test 2>&1 | Tee-Object ..\test.log
+      - name: Distill
+        if: always()
+        shell: pwsh
+        run: |
+          $out = $env:GITHUB_STEP_SUMMARY
+          function Distill($name, $path) {
+            "## $name" | Add-Content $out
+            "``````" | Add-Content $out
+            if (Test-Path $path) {
+              $errs = Select-String -Path $path -Pattern 'error:'
+              "total error lines: $($errs.Count)" | Add-Content $out
+              $errs | ForEach-Object { ($_.Line -replace '^.*?error:', 'error:').Trim() } |
+                Group-Object | Sort-Object Count -Descending | Select-Object -First 25 |
+                ForEach-Object { "{0,5}x  {1}" -f $_.Count, $_.Name | Add-Content $out }
+              Select-String -Path $path -Pattern 'Test run with|Executed .*test|passed|failed' |
+                ForEach-Object { $_.Line.Trim() } | Select-Object -Unique -Last 12 |
+                ForEach-Object { $_ | Add-Content $out }
+            } else { "no log" | Add-Content $out }
+            "``````" | Add-Content $out
+          }
+          Distill "Build (PR 567 on windows-2022 / Swift 6.3.3)" build.log
+          Distill "Tests" test.log
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr567-logs
+          path: |
+            build.log
+            test.log
