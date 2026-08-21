@@ -1,0 +1,49 @@
+name: nio-ssl-windows-probe
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - name: Setup Swift 6.3.3
+        uses: compnerd/gha-setup-swift@main
+        with:
+          branch: swift-6.3.3-release
+          tag: 6.3.3-RELEASE
+      - name: Checkout swift-nio-ssl main
+        uses: actions/checkout@v4
+        with:
+          repository: apple/swift-nio-ssl
+          path: nssl
+      - name: Build swift-nio-ssl (probe)
+        working-directory: nssl
+        shell: pwsh
+        continue-on-error: true
+        run: swift build 2>&1 | Tee-Object ..\build.log
+      - name: Distill distinct errors
+        if: always()
+        shell: pwsh
+        run: |
+          $out = $env:GITHUB_STEP_SUMMARY
+          "## swift-nio-ssl on windows-2022 / Swift 6.3.3" | Add-Content $out
+          "``````" | Add-Content $out
+          if (Test-Path build.log) {
+            $errs = Select-String -Path build.log -Pattern 'error:|warning: .*unsupported' |
+              ForEach-Object { ($_.Line -replace '^.*?(error:|warning:)', '$1').Trim() } |
+              Group-Object | Sort-Object Count -Descending
+            "total distinct error kinds: $($errs.Count)" | Add-Content $out
+            $errs | Select-Object -First 40 | ForEach-Object { "{0,5}x  {1}" -f $_.Count, $_.Name | Add-Content $out }
+            "----- files producing errors -----" | Add-Content $out
+            Select-String -Path build.log -Pattern 'error:' |
+              ForEach-Object { if ($_.Line -match '([^\\/:]+\.(c|h|swift|cc))[:(]') { $Matches[1] } } |
+              Group-Object | Sort-Object Count -Descending | Select-Object -First 25 |
+              ForEach-Object { "{0,5}x  {1}" -f $_.Count, $_.Name | Add-Content $out }
+          } else { "no build.log" | Add-Content $out }
+          "``````" | Add-Content $out
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nio-ssl-log
+          path: build.log
