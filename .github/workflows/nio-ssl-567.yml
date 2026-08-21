@@ -1,6 +1,11 @@
 name: nio-ssl-pr567-windows
 on:
   workflow_dispatch:
+    inputs:
+      nio_fix:
+        description: "Override swift-nio with rorkai fix/windows-data-path-backpressure"
+        required: false
+        default: "no"
 jobs:
   probe:
     runs-on: windows-2022
@@ -17,6 +22,16 @@ jobs:
           repository: apple/swift-nio-ssl
           ref: refs/pull/567/head
           path: nssl
+      - name: Optionally override swift-nio with the 3704 fix branch
+        if: ${{ github.event.inputs.nio_fix == 'yes' }}
+        working-directory: nssl
+        shell: pwsh
+        run: |
+          $pkg = 'Package.swift'
+          $c = Get-Content $pkg -Raw
+          $c = $c -replace 'apple/swift-nio\.git",\s*from:\s*"[^"]*"', 'rorkai/swift-nio.git", branch: "fix/windows-data-path-backpressure"'
+          Set-Content $pkg $c -NoNewline
+          Select-String -Path $pkg -Pattern 'swift-nio\.git' | ForEach-Object { $_.Line.Trim() }
       - name: Build (PR 567)
         working-directory: nssl
         shell: pwsh
