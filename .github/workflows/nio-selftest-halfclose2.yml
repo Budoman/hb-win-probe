@@ -1,0 +1,107 @@
+name: nio-selftest-halfclose2
+on:
+  workflow_dispatch:
+
+jobs:
+  selftest:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: base
+            repo: rorkai/swift-nio
+            ref: fix/windows-data-path-backpressure
+          - name: fix
+            repo: Budoman/swift-nio
+            ref: windows-half-closure
+    name: ${{ matrix.name }}
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - name: Setup Swift 6.3.3
+        uses: compnerd/gha-setup-swift@main
+        with:
+          branch: swift-6.3.3-release
+          tag: 6.3.3-RELEASE
+
+      # The XCTest bundle failed to load under the default workspace path with
+      # Windows error 206 (filename too long). Clone to a very short root and
+      # keep the build products on a short scratch path so MAX_PATH is not hit.
+      - name: Clone ${{ matrix.repo }}@${{ matrix.ref }} to a short path
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch "${{ matrix.ref }}" "https://github.com/${{ matrix.repo }}.git" C:\n
+          git -C C:\n log --oneline -1
+
+      - name: Build tests
+        shell: pwsh
+        working-directory: C:\n
+        continue-on-error: true
+        run: swift build --build-tests --scratch-path C:\b 2>&1 | Tee-Object C:\build.log
+
+      - name: Test stream/socket channel suites
+        shell: pwsh
+        working-directory: C:\n
+        continue-on-error: true
+        timeout-minutes: 70
+        run: |
+          swift test --scratch-path C:\b --filter "StreamChannelsTest|SocketChannelTest" 2>&1 | Tee-Object C:\test.log
+
+      - name: Distill
+        if: always()
+        shell: pwsh
+        run: |
+          $out = $env:GITHUB_STEP_SUMMARY
+          "# swift-nio selftest2: ${{ matrix.name }} (${{ matrix.repo }}@${{ matrix.ref }})" | Add-Content $out
+
+          "## build" | Add-Content $out
+          '```' | Add-Content $out
+          if (Test-Path C:\build.log) {
+            $e = Select-String -Path C:\build.log -Pattern 'error:'
+            "build error lines: $($e.Count)" | Add-Content $out
+            $e | ForEach-Object { ($_.Line -replace '^.*?error:', 'error:').Trim() } |
+              Group-Object | Sort-Object Count -Descending | Select-Object -First 10 |
+              ForEach-Object { "{0,5}x  {1}" -f $_.Count, $_.Name | Add-Content $out }
+          } else { "no build log" | Add-Content $out }
+          '```' | Add-Content $out
+
+          "## did XCTest actually run?" | Add-Content $out
+          '```' | Add-Content $out
+          if (Test-Path C:\test.log) {
+            "Test Suite lines: $((Select-String -Path C:\test.log -Pattern 'Test Suite').Count)" | Add-Content $out
+            "Test Case lines:  $((Select-String -Path C:\test.log -Pattern 'Test Case').Count)" | Add-Content $out
+            (Select-String -Path C:\test.log -Pattern 'Error Domain|could not|Code=\d+' |
+              ForEach-Object { $_.Line.Trim() } | Select-Object -First 5) | ForEach-Object { $_ | Add-Content $out }
+            "" | Add-Content $out
+            Select-String -Path C:\test.log -Pattern "Executed \d+ test" |
+              ForEach-Object { $_.Line.Trim() } | Select-Object -Unique -Last 4 |
+              ForEach-Object { $_ | Add-Content $out }
+          } else { "no test log" | Add-Content $out }
+          '```' | Add-Content $out
+
+          "## failing test names (sorted, diff base vs fix)" | Add-Content $out
+          '```' | Add-Content $out
+          if (Test-Path C:\test.log) {
+            $failed = Select-String -Path C:\test.log -Pattern "Test Case '(.+)' failed" |
+              ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique
+            "distinct failing tests: $($failed.Count)" | Add-Content $out
+            $failed | ForEach-Object { $_ | Add-Content $out }
+          }
+          '```' | Add-Content $out
+
+          "## crashes / fatal" | Add-Content $out
+          '```' | Add-Content $out
+          if (Test-Path C:\test.log) {
+            (Select-String -Path C:\test.log -Pattern 'Fatal error|precondition|Assertion failed|crashed' |
+              ForEach-Object { $_.Line.Trim() } | Select-Object -First 10) | ForEach-Object { $_ | Add-Content $out }
+          }
+          '```' | Add-Content $out
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest2-${{ matrix.name }}
+          path: |
+            C:\build.log
+            C:\test.log
