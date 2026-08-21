@@ -1,0 +1,81 @@
+name: nio-streamchannels
+on:
+  workflow_dispatch:
+
+jobs:
+  stream:
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [base, fix]
+    name: ${{ matrix.arm }}
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - name: Setup Swift 6.3.3
+        uses: compnerd/gha-setup-swift@main
+        with:
+          branch: swift-6.3.3-release
+          tag: 6.3.3-RELEASE
+
+      - name: Clone probe/streamchannels-${{ matrix.arm }}
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch "probe/streamchannels-${{ matrix.arm }}" https://github.com/Budoman/swift-nio.git C:\n
+          git -C C:\n log --oneline -1
+
+      - name: Build tests
+        shell: pwsh
+        working-directory: C:\n
+        continue-on-error: true
+        run: swift build --build-tests --scratch-path C:\b 2>&1 | Tee-Object C:\build.log
+
+      - name: Run StreamChannelTest
+        shell: pwsh
+        working-directory: C:\n
+        continue-on-error: true
+        timeout-minutes: 60
+        run: swift test --scratch-path C:\b --filter "StreamChannelTest" 2>&1 | Tee-Object C:\test.log
+
+      - name: Distill
+        if: always()
+        shell: pwsh
+        run: |
+          $out = $env:GITHUB_STEP_SUMMARY
+          "# StreamChannelTest on Windows: arm=${{ matrix.arm }}" | Add-Content $out
+          '```' | Add-Content $out
+          if (Test-Path C:\build.log) {
+            "build error lines: $((Select-String -Path C:\build.log -Pattern 'error:').Count)" | Add-Content $out
+          }
+          if (Test-Path C:\test.log) {
+            $pass = Select-String -Path C:\test.log -Pattern "Test Case '(.+)' passed" | ForEach-Object { $_.Matches[0].Groups[1].Value }
+            $fail = Select-String -Path C:\test.log -Pattern "Test Case '(.+)' failed" | ForEach-Object { $_.Matches[0].Groups[1].Value }
+            "passed: $($pass.Count)   failed: $($fail.Count)" | Add-Content $out
+            Select-String -Path C:\test.log -Pattern "Executed \d+ test" |
+              ForEach-Object { $_.Line.Trim() } | Select-Object -Unique -Last 3 |
+              ForEach-Object { $_ | Add-Content $out }
+            "" | Add-Content $out
+            "--- FAILED ---" | Add-Content $out
+            $fail | Sort-Object -Unique | ForEach-Object { $_ | Add-Content $out }
+            "" | Add-Content $out
+            "--- half-close family specifically ---" | Add-Content $out
+            foreach ($t in @('testHalfCloseOwnOutput','testHalfCloseOwnOutputWithPopulatedBuffer','testHalfCloseOwnOutputWithWritabilityChange','testHalfCloseAfterEOF','testHalfCloseOwnInput')) {
+              $l = Select-String -Path C:\test.log -Pattern ("Test Case '.*\." + $t + "' (passed|failed|skipped)") |
+                    ForEach-Object { $_.Line.Trim() } | Select-Object -Last 1
+              if ($l) { $l | Add-Content $out } else { "$t : NOT RUN" | Add-Content $out }
+            }
+            "" | Add-Content $out
+            "--- crashes ---" | Add-Content $out
+            (Select-String -Path C:\test.log -Pattern 'Fatal error|precondition|Assertion failed|crashed|Exception' |
+              ForEach-Object { $_.Line.Trim() } | Select-Object -First 8) | ForEach-Object { $_ | Add-Content $out }
+          } else { "no test log" | Add-Content $out }
+          '```' | Add-Content $out
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stream-${{ matrix.arm }}
+          path: |
+            C:\build.log
+            C:\test.log
