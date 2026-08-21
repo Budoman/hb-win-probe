@@ -1,0 +1,76 @@
+name: nio3704-verify-fix
+on:
+  workflow_dispatch:
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      LOG_LEVEL: trace
+    steps:
+      - name: Setup Swift 6.3.3
+        uses: compnerd/gha-setup-swift@main
+        with:
+          branch: swift-6.3.3-release
+          tag: 6.3.3-RELEASE
+      - name: Checkout Hummingbird PR 747 head
+        uses: actions/checkout@v4
+        with:
+          repository: hummingbird-project/hummingbird
+          ref: refs/pull/747/head
+          path: hb
+      - name: Override swift-nio with rorkai fix branch (PR 3704)
+        working-directory: hb
+        shell: pwsh
+        run: |
+          $pkg = 'Package.swift'
+          $c = Get-Content $pkg -Raw
+          $c = $c -replace 'apple/swift-nio\.git",\s*from:\s*"[^"]*"', 'rorkai/swift-nio.git", branch: "fix/windows-data-path-backpressure"'
+          Set-Content $pkg $c -NoNewline
+          Select-String -Path $pkg -Pattern 'swift-nio\.git' | ForEach-Object { $_.Line.Trim() }
+      - name: Resolve dependencies
+        working-directory: hb
+        shell: pwsh
+        run: swift package resolve 2>&1 | Tee-Object ..\resolve.log
+      - name: Record swift-nio pin under test
+        working-directory: hb
+        shell: pwsh
+        run: |
+          if (Test-Path Package.resolved) {
+            $m = Select-String -Path Package.resolved -Pattern '"swift-nio"' -Context 0,7
+            ($m | Out-String) | Set-Content ..\nio-pin.txt
+          }
+          if (Test-Path ..\nio-pin.txt) { Get-Content ..\nio-pin.txt }
+      - name: Run the two tests (expect PASS with the fix)
+        working-directory: hb
+        shell: pwsh
+        continue-on-error: true
+        run: swift test --filter "testStreamBody|testConsumeWithCancellationOnInboundClose" 2>&1 | Tee-Object ..\test.log
+      - name: Verdict
+        if: always()
+        shell: pwsh
+        run: |
+          $out = $env:GITHUB_STEP_SUMMARY
+          "## nio3704 fix verification (Hummingbird PR 747 tests on rorkai/swift-nio fix branch)" | Add-Content $out
+          "" | Add-Content $out
+          "**swift-nio pin under test (expect rorkai fix/windows-data-path-backpressure):**" | Add-Content $out
+          "``````" | Add-Content $out
+          if (Test-Path nio-pin.txt) { Get-Content nio-pin.txt | Add-Content $out }
+          "``````" | Add-Content $out
+          "**Result lines:**" | Add-Content $out
+          "``````" | Add-Content $out
+          if (Test-Path test.log) {
+            Select-String -Path test.log -Pattern 'Test (run with|Case|Suite)|Test .*(passed|failed)|recorded an issue|Caught error|Executed .*test|✔|×|error:' |
+              ForEach-Object { $_.Line.Trim() } | Select-Object -Unique -First 80 |
+              ForEach-Object { $_ | Add-Content $out }
+          } else { "test.log missing (build failed before tests ran)" | Add-Content $out }
+          "``````" | Add-Content $out
+      - name: Upload raw logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-logs
+          path: |
+            test.log
+            resolve.log
+            nio-pin.txt
