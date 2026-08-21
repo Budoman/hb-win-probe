@@ -1,0 +1,90 @@
+name: nio-selftest-halfclose
+on:
+  workflow_dispatch:
+
+jobs:
+  selftest:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: base
+            repo: rorkai/swift-nio
+            ref: fix/windows-data-path-backpressure
+          - name: fix
+            repo: Budoman/swift-nio
+            ref: windows-half-closure
+    name: ${{ matrix.name }}
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - name: Setup Swift 6.3.3
+        uses: compnerd/gha-setup-swift@main
+        with:
+          branch: swift-6.3.3-release
+          tag: 6.3.3-RELEASE
+
+      - name: Checkout ${{ matrix.repo }}@${{ matrix.ref }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.ref }}
+          path: nio
+
+      - name: Build tests
+        working-directory: nio
+        shell: pwsh
+        continue-on-error: true
+        run: swift build --build-tests 2>&1 | Tee-Object ..\build.log
+
+      - name: Test NIOPosix + NIOCore
+        working-directory: nio
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 60
+        run: swift test --filter "NIOPosixTests|NIOCoreTests" 2>&1 | Tee-Object ..\test.log
+
+      - name: Distill
+        if: always()
+        shell: pwsh
+        run: |
+          $out = $env:GITHUB_STEP_SUMMARY
+          "# swift-nio selftest: ${{ matrix.name }} (${{ matrix.repo }}@${{ matrix.ref }})" | Add-Content $out
+
+          "## build" | Add-Content $out
+          '```' | Add-Content $out
+          if (Test-Path build.log) {
+            $e = Select-String -Path build.log -Pattern 'error:'
+            "build error lines: $($e.Count)" | Add-Content $out
+            $e | ForEach-Object { ($_.Line -replace '^.*?error:', 'error:').Trim() } |
+              Group-Object | Sort-Object Count -Descending | Select-Object -First 15 |
+              ForEach-Object { "{0,5}x  {1}" -f $_.Count, $_.Name | Add-Content $out }
+          } else { "no build log" | Add-Content $out }
+          '```' | Add-Content $out
+
+          "## failing test names (sorted, for diffing base vs fix)" | Add-Content $out
+          '```' | Add-Content $out
+          if (Test-Path test.log) {
+            $failed = Select-String -Path test.log -Pattern "Test Case '(.+)' failed" |
+              ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique
+            "distinct failing tests: $($failed.Count)" | Add-Content $out
+            $failed | ForEach-Object { $_ | Add-Content $out }
+            "" | Add-Content $out
+            Select-String -Path test.log -Pattern "Executed \d+ test" |
+              ForEach-Object { $_.Line.Trim() } | Select-Object -Unique -Last 5 |
+              ForEach-Object { $_ | Add-Content $out }
+            "" | Add-Content $out
+            "crashes / fatal:" | Add-Content $out
+            (Select-String -Path test.log -Pattern 'Fatal error|precondition|Assertion failed|crashed' |
+              ForEach-Object { $_.Line.Trim() } | Select-Object -First 10) | ForEach-Object { $_ | Add-Content $out }
+          } else { "no test log" | Add-Content $out }
+          '```' | Add-Content $out
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-${{ matrix.name }}
+          path: |
+            build.log
+            test.log
