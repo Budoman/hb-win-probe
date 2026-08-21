@@ -1,0 +1,150 @@
+name: nio-ssl-567-halfclose
+on:
+  workflow_dispatch:
+
+env:
+  NSSL_REPO: Budoman/swift-nio-ssl
+  NSSL_REF: windows-close-mode
+  FIVE: "testSubsequentWritesFailAfterCloseModeOutput|testCloseModeOutputServerAndClient|testCloseModeOutputTriggersFlush|testMultipleCloseOutput|testReceivingGibberishAfterAttemptingToClose"
+
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: diag
+            nio_branch: diag-windows-half-closure
+            scope: five
+          - name: fix5
+            nio_branch: windows-half-closure
+            scope: five
+          - name: fixall
+            nio_branch: windows-half-closure
+            scope: all
+    name: ${{ matrix.name }}
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Setup Swift 6.3.3
+        uses: compnerd/gha-setup-swift@main
+        with:
+          branch: swift-6.3.3-release
+          tag: 6.3.3-RELEASE
+
+      - name: Checkout swift-nio-ssl candidate
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.NSSL_REPO }}
+          ref: ${{ env.NSSL_REF }}
+          path: nssl
+
+      - name: Point swift-nio at ${{ matrix.nio_branch }}
+        working-directory: nssl
+        shell: pwsh
+        run: |
+          $pkg = 'Package.swift'
+          $c = Get-Content $pkg -Raw
+          $c = $c -replace 'apple/swift-nio\.git",\s*from:\s*"[^"]*"', ('Budoman/swift-nio.git", branch: "' + '${{ matrix.nio_branch }}' + '"')
+          Set-Content $pkg $c -NoNewline
+          Select-String -Path $pkg -Pattern 'swift-nio\.git' | ForEach-Object { $_.Line.Trim() }
+
+      - name: Build
+        working-directory: nssl
+        shell: pwsh
+        continue-on-error: true
+        run: swift build --build-tests 2>&1 | Tee-Object ..\build.log
+
+      - name: Test
+        working-directory: nssl
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          if ('${{ matrix.scope }}' -eq 'five') {
+            swift test --filter "$env:FIVE" 2>&1 | Tee-Object ..\test.log
+          } else {
+            swift test 2>&1 | Tee-Object ..\test.log
+          }
+
+      - name: Distill
+        if: always()
+        shell: pwsh
+        run: |
+          $out = $env:GITHUB_STEP_SUMMARY
+          "# job=${{ matrix.name }} nio=${{ matrix.nio_branch }} scope=${{ matrix.scope }}" | Add-Content $out
+
+          "## build errors" | Add-Content $out
+          '```' | Add-Content $out
+          if (Test-Path build.log) {
+            $errs = Select-String -Path build.log -Pattern 'error:'
+            "total error lines: $($errs.Count)" | Add-Content $out
+            $errs | ForEach-Object { ($_.Line -replace '^.*?error:', 'error:').Trim() } |
+              Group-Object | Sort-Object Count -Descending | Select-Object -First 20 |
+              ForEach-Object { "{0,5}x  {1}" -f $_.Count, $_.Name | Add-Content $out }
+          } else { "no build log" | Add-Content $out }
+          '```' | Add-Content $out
+
+          "## test verdict" | Add-Content $out
+          '```' | Add-Content $out
+          if (Test-Path test.log) {
+            $fails = Select-String -Path test.log -Pattern ': error: '
+            "failing assertions: $($fails.Count)" | Add-Content $out
+            $fails | ForEach-Object { ($_.Line -replace '^.*?: error: ', '').Trim() } |
+              Select-Object -First 40 | ForEach-Object { $_ | Add-Content $out }
+            "" | Add-Content $out
+            Select-String -Path test.log -Pattern "Executed \d+ test" |
+              ForEach-Object { $_.Line.Trim() } | Select-Object -Unique -Last 8 |
+              ForEach-Object { $_ | Add-Content $out }
+            "" | Add-Content $out
+            "--- the five, individually ---" | Add-Content $out
+            foreach ($t in @('testSubsequentWritesFailAfterCloseModeOutput','testCloseModeOutputServerAndClient','testCloseModeOutputTriggersFlush','testMultipleCloseOutput','testReceivingGibberishAfterAttemptingToClose')) {
+              $line = Select-String -Path test.log -Pattern ("Test Case .*" + $t + "' (passed|failed)") |
+                       ForEach-Object { $_.Line.Trim() } | Select-Object -Last 1
+              if ($line) { $line | Add-Content $out } else { "$t : NOT RUN" | Add-Content $out }
+            }
+          } else { "no test log" | Add-Content $out }
+          '```' | Add-Content $out
+
+          if ('${{ matrix.name }}' -eq 'diag') {
+            "## NIODIAG: poll events where POLLHUP was set" | Add-Content $out
+            '```' | Add-Content $out
+            $hup = Select-String -Path test.log -Pattern 'NIODIAG poll .*POLLHUP=true'
+            "POLLHUP deliveries: $($hup.Count)" | Add-Content $out
+            $hup | ForEach-Object { ($_.Line -replace '^.*NIODIAG', 'NIODIAG') -replace 'fd=\d+', 'fd=N' } |
+              Group-Object | Sort-Object Count -Descending | Select-Object -First 15 |
+              ForEach-Object { "{0,5}x  {1}" -f $_.Count, $_.Name | Add-Content $out }
+            '```' | Add-Content $out
+
+            "## NIODIAG: co-occurrence of POLLHUP and POLLRDNORM" | Add-Content $out
+            '```' | Add-Content $out
+            foreach ($combo in @('POLLRDNORM=true POLLWRNORM=false POLLERR=false POLLHUP=true','POLLRDNORM=false POLLWRNORM=false POLLERR=false POLLHUP=true','POLLRDNORM=true POLLWRNORM=false POLLERR=false POLLHUP=false')) {
+              $n = (Select-String -Path test.log -Pattern ([regex]::Escape($combo))).Count
+              "$combo  => $n" | Add-Content $out
+            }
+            '```' | Add-Content $out
+
+            "## NIODIAG: reset() traces" | Add-Content $out
+            '```' | Add-Content $out
+            $r = Select-String -Path test.log -Pattern 'NIODIAG reset\(\)'
+            "reset() trace lines: $($r.Count)" | Add-Content $out
+            $r | ForEach-Object { ($_.Line -replace '^.*NIODIAG', 'NIODIAG').Trim() } |
+              Group-Object | Sort-Object Count -Descending | Select-Object -First 12 |
+              ForEach-Object { "{0,5}x  {1}" -f $_.Count, $_.Name | Add-Content $out }
+            '```' | Add-Content $out
+
+            "## gibberish-test error string (printed on assertion failure)" | Add-Content $out
+            '```' | Add-Content $out
+            Select-String -Path test.log -Pattern 'WRONG_VERSION_NUMBER' |
+              ForEach-Object { $_.Line.Trim() } | Select-Object -First 4 |
+              ForEach-Object { $_ | Add-Content $out }
+            '```' | Add-Content $out
+          }
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: halfclose-${{ matrix.name }}
+          path: |
+            build.log
+            test.log
