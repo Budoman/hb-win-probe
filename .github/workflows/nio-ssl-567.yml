@@ -37,6 +37,11 @@ jobs:
         shell: pwsh
         continue-on-error: true
         run: swift build 2>&1 | Tee-Object ..\build.log
+      - name: Build tests verbose (surfaces bare frontend crashes)
+        working-directory: nssl
+        shell: pwsh
+        continue-on-error: true
+        run: swift build --build-tests -v 2>&1 | Tee-Object ..\buildtests.log | Select-Object -Last 80
       - name: Test (PR 567)
         working-directory: nssl
         shell: pwsh
@@ -71,4 +76,5 @@ jobs:
           name: pr567-logs
           path: |
             build.log
+            buildtests.log
             test.log
