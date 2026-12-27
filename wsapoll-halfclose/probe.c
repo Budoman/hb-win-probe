@@ -338,7 +338,7 @@ static void waiting_afd(const char *title, int how) {
 }
 
 // The same half-closed socket, waited on in other ways. full: our send buffer is full. how: 0 reset, 1 the peer reads.
-static void other_waits(const char *title, int full, int how) {
+static void other_waits(const char *title, int full, int how, int unread) {
     SOCKET s, c;
     char a[96];
     ULONG out = 0;
@@ -347,6 +347,7 @@ static void other_waits(const char *title, int full, int how) {
         make_pair(&s, &c);
         shutdown(c, SD_SEND);
         expect_eof(s);
+        if (unread) send(s, "0123456789", unread, 0);
         later l = {c, 200, how};
         HANDLE t = CreateThread(NULL, 0, act_later, &l, 0, NULL);
         double start = now_ms();
@@ -354,6 +355,7 @@ static void other_waits(const char *title, int full, int how) {
         printf("  %s: AFD_POLL ABORT|CONNECT_FAIL returned %d after %.0f ms with %s\n", title, r, now_ms() - start, afd_names(out, a, sizeof a));
         WaitForSingleObject(t, INFINITE);
         CloseHandle(t);
+        ask_socket_itself(s);
         closesocket(s);
     }
 
@@ -381,6 +383,7 @@ static void other_waits(const char *title, int full, int how) {
     shutdown(c, SD_SEND);
     expect_eof(s);
     if (full) fill(s);
+    if (unread) send(s, "0123456789", unread, 0);
     WSAEVENT ev = WSACreateEvent();
     WSANETWORKEVENTS ne;
     WSAEventSelect(s, ev, FD_READ | FD_WRITE | FD_CLOSE);
@@ -401,6 +404,7 @@ static void other_waits(const char *title, int full, int how) {
     CloseHandle(t);
     WSAEventSelect(s, NULL, 0);
     WSACloseEvent(ev);
+    ask_socket_itself(s);
     closesocket(s);
     if (how) closesocket(c);
 }
@@ -547,11 +551,12 @@ int main(void) {
     state("9. Waiting while it happens: FIN read, buffer full, and 200 ms later...");
     waiting_afd("the peer resets", 0);
     waiting_afd("the peer reads everything", 1);
-    other_waits("the peer resets", 1, 0);
-    other_waits("the peer reads everything", 1, 1);
+    other_waits("the peer resets", 1, 0, 0);
+    other_waits("the peer reads everything", 1, 1, 0);
 
     state("10. Waiting while it happens: FIN read, nothing to write, and 200 ms later the peer resets");
-    other_waits("idle, the peer resets", 0, 0);
+    other_waits("idle, the peer closes with linger 0", 0, 0, 0);
+    other_waits("idle, the peer closes with linger 0 and 10 bytes it never read", 0, 0, 10);
 
     parked_values();
     refused_connect();
