@@ -1,0 +1,41 @@
+name: wsapoll-halfclose
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile
+        shell: pwsh
+        run: |
+          $clang = "C:\Program Files\LLVM\bin\clang.exe"
+          & $clang --version
+          & $clang -O1 -Wall -Wextra -Wno-missing-field-initializers -D_CRT_SECURE_NO_WARNINGS -D_WIN32_WINNT=0x0A00 -o probe.exe wsapoll-halfclose/probe.c -lws2_32 -lntdll
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Measure
+        shell: pwsh
+        run: |
+          .\probe.exe | Tee-Object -FilePath probe.txt
+          "# ${{ matrix.os }}" | Add-Content $env:GITHUB_STEP_SUMMARY
+          '```' | Add-Content $env:GITHUB_STEP_SUMMARY
+          Get-Content probe.txt | Add-Content $env:GITHUB_STEP_SUMMARY
+          '```' | Add-Content $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe-${{ matrix.os }}
+          path: probe.txt
