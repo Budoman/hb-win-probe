@@ -337,6 +337,74 @@ static void waiting_afd(const char *title, int how) {
     if (how) closesocket(c);
 }
 
+// The same half-closed socket, waited on in other ways. full: our send buffer is full. how: 0 reset, 1 the peer reads.
+static void other_waits(const char *title, int full, int how) {
+    SOCKET s, c;
+    char a[96];
+    ULONG out = 0;
+
+    if (!full && how == 0 && g_afd) {
+        make_pair(&s, &c);
+        shutdown(c, SD_SEND);
+        expect_eof(s);
+        later l = {c, 200, how};
+        HANDLE t = CreateThread(NULL, 0, act_later, &l, 0, NULL);
+        double start = now_ms();
+        int r = afd_poll(s, AFD_ABORT | AFD_CONNECT_FAIL, 1500, &out);
+        printf("  %s: AFD_POLL ABORT|CONNECT_FAIL returned %d after %.0f ms with %s\n", title, r, now_ms() - start, afd_names(out, a, sizeof a));
+        WaitForSingleObject(t, INFINITE);
+        CloseHandle(t);
+        closesocket(s);
+    }
+
+    if (full) {
+        make_pair(&s, &c);
+        shutdown(c, SD_SEND);
+        expect_eof(s);
+        fill(s);
+        later l = {c, 200, how};
+        HANDLE t = CreateThread(NULL, 0, act_later, &l, 0, NULL);
+        double start = now_ms();
+        fd_set w;
+        FD_ZERO(&w);
+        FD_SET(s, &w);
+        struct timeval tv = {1, 500000};
+        int r = select(0, NULL, &w, NULL, &tv);
+        printf("  %s: select, write set only, returned %d after %.0f ms\n", title, r, now_ms() - start);
+        WaitForSingleObject(t, INFINITE);
+        CloseHandle(t);
+        closesocket(s);
+        if (how) closesocket(c);
+    }
+
+    make_pair(&s, &c);
+    shutdown(c, SD_SEND);
+    expect_eof(s);
+    if (full) fill(s);
+    WSAEVENT ev = WSACreateEvent();
+    WSANETWORKEVENTS ne;
+    WSAEventSelect(s, ev, FD_READ | FD_WRITE | FD_CLOSE);
+    Sleep(50);
+    WSAEnumNetworkEvents(s, ev, &ne);
+    printf("  %s: WSAEventSelect first reported%s%s%s%s", title, ne.lNetworkEvents & FD_READ ? " READ" : "", ne.lNetworkEvents & FD_WRITE ? " WRITE" : "",
+           ne.lNetworkEvents & FD_CLOSE ? " CLOSE code=" : "", ne.lNetworkEvents & FD_CLOSE ? err_name(ne.iErrorCode[FD_CLOSE_BIT]) : "");
+    later l = {c, 200, how};
+    HANDLE t = CreateThread(NULL, 0, act_later, &l, 0, NULL);
+    double start = now_ms();
+    DWORD got = WSAWaitForMultipleEvents(1, &ev, FALSE, 1500, FALSE);
+    double waited = now_ms() - start;
+    memset(&ne, 0, sizeof ne);
+    if (got == WSA_WAIT_EVENT_0) WSAEnumNetworkEvents(s, ev, &ne);
+    printf(", then %s after %.0f ms:%s%s%s%s\n", got == WSA_WAIT_EVENT_0 ? "woke" : "slept on, giving up", waited, ne.lNetworkEvents & FD_READ ? " READ" : "",
+           ne.lNetworkEvents & FD_WRITE ? " WRITE" : "", ne.lNetworkEvents & FD_CLOSE ? " CLOSE code=" : "", ne.lNetworkEvents & FD_CLOSE ? err_name(ne.iErrorCode[FD_CLOSE_BIT]) : "");
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+    WSAEventSelect(s, NULL, 0);
+    WSACloseEvent(ev);
+    closesocket(s);
+    if (how) closesocket(c);
+}
+
 static void state(const char *title) { printf("\n== %s\n", title); }
 
 static void parked_values(void) {
@@ -479,6 +547,11 @@ int main(void) {
     state("9. Waiting while it happens: FIN read, buffer full, and 200 ms later...");
     waiting_afd("the peer resets", 0);
     waiting_afd("the peer reads everything", 1);
+    other_waits("the peer resets", 1, 0);
+    other_waits("the peer reads everything", 1, 1);
+
+    state("10. Waiting while it happens: FIN read, nothing to write, and 200 ms later the peer resets");
+    other_waits("idle, the peer resets", 0, 0);
 
     parked_values();
     refused_connect();
