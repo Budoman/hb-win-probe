@@ -558,6 +558,24 @@ int main(void) {
     other_waits("idle, the peer closes with linger 0", 0, 0, 0);
     other_waits("idle, the peer closes with linger 0 and 10 bytes it never read", 0, 0, 10);
 
+    state("11. Afterwards: FIN read, 10 bytes sent that the peer never read, the peer reset; then one write");
+    make_pair(&s, &c);
+    shutdown(c, SD_SEND);
+    expect_eof(s);
+    send(s, "0123456789", 10, 0);
+    Sleep(100);
+    reset_close(c);
+    Sleep(200);
+    measure(s);
+    {
+        int sent = send(s, "x", 1, 0);
+        int e = sent < 0 ? WSAGetLastError() : 0;
+        printf("  one write: send=%d %s\n", sent, sent < 0 ? err_name(e) : "");
+        Sleep(50);
+    }
+    measure(s);
+    closesocket(s);
+
     parked_values();
     refused_connect();
 
